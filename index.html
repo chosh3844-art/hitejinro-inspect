@@ -1810,7 +1810,7 @@ function renderCmpInfo() {
 
 /* ---------- 앱 안 카메라 (vFlat 방식) ---------- */
 var CAM = { stream: null, track: null, on: false, torch: false, sampleSmall: null, live: null, loopId: 0, idleTimer: null, mode: 'inspect', auto: true, stableN: 0, prevQ: null, shooting: false };
-var APP_VER = '12.14-B1';
+var APP_VER = '12.15-B2';
 var AUTO_N = 5;   // 같은 자리에 몇 번 연속 잡히면 자동 촬영 (약 1초)
 var AUTO_SCAN_N = 3;   // 한도견본 스캔은 더 빨리 (약 0.3~0.5초)
 function retake() { if (S.sel) openCam(S.sel.id); }
@@ -2747,6 +2747,14 @@ function parseCodes(txt) {
   return out;
 }
 function noteCodes(note) { var m = TAG_BC.exec(String(note || '')); return m ? parseCodes(m[1]) : []; }
+/* 견본의 바코드 : 구글 시트 「바코드」 칸 + (예비) 비고 칸 표시 */
+function codesOf(s) {
+  if (!s) return [];
+  var a = parseCodes(s.barcode || '');
+  noteCodes(s.note).forEach(function (c) { if (a.indexOf(c) < 0) a.push(c); });
+  return a;
+}
+function hasData(s) { return s && ('barcode' in s || 'note' in s); }
 function noteExcl(note) {
   var m = TAG_EX.exec(String(note || '')); if (!m) return [];
   return m[1].split('|').map(function (t) {
@@ -2765,22 +2773,22 @@ function buildNote(text, codes, excl) {
 /* 이 휴대폰에 견본별 바코드·제외 구역을 기억 (관리자 자료를 받을 때마다 새로 고침) */
 function metaAll() { try { return JSON.parse(store('pm_meta') || '{}') || {}; } catch (e) { return {}; } }
 function metaFrom(list) {
-  if (!list || !list.length || !list.some(function (s) { return 'note' in s; })) return;
+  if (!list || !list.length || !list.some(hasData)) return;
   var m = {};
-  list.forEach(function (s) { var c = noteCodes(s.note), x = noteExcl(s.note); if (c.length || x.length) m[s.id] = { c: c, x: x, p: s.product }; });
+  list.forEach(function (s) { var c = codesOf(s), x = noteExcl(s.note); if (c.length || x.length) m[s.id] = { c: c, x: x, p: s.product }; });
   store('pm_meta', JSON.stringify(m));
 }
 function sampleMeta(s) {
   if (!s) return { c: [], x: [] };
-  if ('note' in s) return { c: noteCodes(s.note), x: noteExcl(s.note) };
+  if (hasData(s)) return { c: codesOf(s), x: noteExcl(s.note) };
   var a = (S.admSamples || []).filter(function (x) { return x.id === s.id; })[0];
-  if (a && 'note' in a) return { c: noteCodes(a.note), x: noteExcl(a.note) };
+  if (hasData(a)) return { c: codesOf(a), x: noteExcl(a.note) };
   var m = metaAll()[s.id];
   return m ? { c: m.c || [], x: m.x || [] } : { c: [], x: [] };
 }
 function sampleExcl(s) { return sampleMeta(s).x; }
 function hasCodeData() {
-  if (S.samples.some(function (s) { return 'note' in s; })) return true;
+  if (S.samples.some(hasData)) return true;
   if (S.admSamples && S.admSamples.length) return true;
   return Object.keys(metaAll()).length > 0;
 }
@@ -2909,11 +2917,19 @@ async function bcLink(code) {
     if (s) {
       busy(true, '바코드 저장 중…');
       try {
-        var codes = noteCodes(s.note); if (codes.indexOf(code) < 0) codes.push(code);
-        var d = { id: s.id, product: s.product, type: s.type, name: s.name, supplier: s.supplier, note: buildNote(noteText(s.note), codes, noteExcl(s.note)), active: s.active };
+        var codes = codesOf(s); if (codes.indexOf(code) < 0) codes.push(code);
+        var d = { id: s.id, product: s.product, type: s.type, name: s.name, supplier: s.supplier, barcode: codes.join(','), note: buildNote(noteText(s.note), [], noteExcl(s.note)), active: s.active };
         await run('saveSample', S.token, d, null);
-        S.admSamples = await run('adminSamples', S.token); metaFrom(S.admSamples);
-        toast(noteCodes(((S.admSamples.filter(function (x) { return x.id === s.id; })[0]) || {}).note).indexOf(code) >= 0
+        S.admSamples = await run('adminSamples', S.token);
+        var chk = S.admSamples.filter(function (x) { return x.id === s.id; })[0] || {};
+        if (codesOf(chk).indexOf(code) < 0) {   // 시트 「바코드」 칸에 안 들어갔으면 비고 칸에 저장
+          d.note = buildNote(noteText(s.note), codes, noteExcl(s.note));
+          await run('saveSample', S.token, d, null);
+          S.admSamples = await run('adminSamples', S.token);
+          chk = S.admSamples.filter(function (x) { return x.id === s.id; })[0] || {};
+        }
+        metaFrom(S.admSamples);
+        toast(codesOf(chk).indexOf(code) >= 0
           ? '바코드를 「' + p + ' ' + s.type + '」 견본에 등록했습니다.' : '※ 구글 시트에 바코드가 저장되지 않았습니다. 이 휴대폰에만 기억합니다.', 3500);
       } catch (e) { toast('구글 시트 저장 실패 — 이 휴대폰에만 기억합니다.\n' + errText(e), 4500); }
       finally { busy(false); }
@@ -3471,7 +3487,7 @@ function renderAdmin() {
   }).join('');
   var q = $('admSearch').value.trim().toLowerCase();
   var list = S.admSamples.filter(function (s) {
-    if (q && (s.product + ' ' + s.name + ' ' + noteCodes(s.note).join(' ')).toLowerCase().indexOf(q) < 0) return false;
+    if (q && (s.product + ' ' + s.name + ' ' + codesOf(s).join(' ')).toLowerCase().indexOf(q) < 0) return false;
     if (S.admType === '미사용') return !s.active;
     if (S.admType === '사진 없음') return !s.photoId;
     return S.admType === '전체' || s.type === S.admType;
@@ -3482,7 +3498,7 @@ function renderAdmin() {
     if (s.type !== last) { html += '<div style="font-weight:bold;color:var(--navy);margin:14px 2px 6px">' + (TYPE_ICON[s.type] || '') + ' ' + esc(s.type) + '</div>'; last = s.type; }
     html += '<div class="item" onclick="openSampleForm(\'' + s.id + '\')"><span class="badge ' + (s.active ? '' : 'gray') + '">' + esc(s.type) + '</span>' +
       '<div class="grow"><div class="nm">' + esc(s.product) + (s.active ? '' : ' <span class="badge gray">미사용</span>') + '</div>' +
-      '<div class="sub">' + esc(s.id) + ' · ' + esc(s.supplier || '-') + (s.photoId ? '' : ' · <b style="color:var(--ng)">사진 없음</b>') + (noteCodes(s.note).length ? ' · <span class="bcCode" style="font-size:12px">▥ ' + esc(noteCodes(s.note).join(', ')) + '</span>' : '') + (noteExcl(s.note).length ? ' · 제외 ' + noteExcl(s.note).length + '곳' : '') + '</div></div><span>›</span></div>';
+      '<div class="sub">' + esc(s.id) + ' · ' + esc(s.supplier || '-') + (s.photoId ? '' : ' · <b style="color:var(--ng)">사진 없음</b>') + (codesOf(s).length ? ' · <span class="bcCode" style="font-size:12px">▥ ' + esc(codesOf(s).join(', ')) + '</span>' : '') + (noteExcl(s.note).length ? ' · 제외 ' + noteExcl(s.note).length + '곳' : '') + '</div></div><span>›</span></div>';
   });
   $('admList').innerHTML = html;
 }
@@ -3496,7 +3512,7 @@ function openSampleForm(id) {
   $('smType').value = s ? s.type : (TYPES.indexOf(S.admType) >= 0 ? S.admType : '');
   $('smName').value = s && s.name !== (s.product + ' ' + s.type) ? s.name : '';
   $('smSupplier').value = s ? s.supplier : ''; $('smNote').value = s ? noteText(s.note) : '';
-  $('smBarcode').value = s ? noteCodes(s.note).join(', ') : '';
+  $('smBarcode').value = s ? codesOf(s).join(', ') : '';
   S.smExcl = s ? noteExcl(s.note) : []; exCountTxt();
   $('smActive').checked = s ? s.active : true;
   $('smDelBtn').style.display = s ? 'block' : 'none';
@@ -3567,7 +3583,8 @@ async function saveSample() {
   var smCodes = parseCodes($('smBarcode').value);
   var badCode = smCodes.filter(function (c) { return !gtinOk(c); })[0];
   if (badCode) { toast('바코드 숫자가 맞지 않습니다: ' + badCode + '\n다시 스캔하거나 숫자를 확인해 주세요.', 4000); return; }
-  d.note = buildNote(noteText($('smNote').value), smCodes, S.smExcl || []);
+  d.barcode = smCodes.join(',');
+  d.note = buildNote(noteText($('smNote').value), [], S.smExcl || []);
   if (!d.product) { toast('제품명을 입력해 주세요.'); return; }
   if (!d.type) { toast('포장자재 종류를 선택해 주세요.'); return; }
   if (!S.smPhoto && !(S.smEdit && S.smEdit.photoId)) { if (!confirmLike('견본 사진 없이 저장할까요?\n(사진이 없으면 자동 비교를 할 수 없습니다)')) return; }
@@ -3576,10 +3593,19 @@ async function saveSample() {
     var r = await run('saveSample', S.token, d, S.smPhoto);
     if (S.smEdit && S.smPhoto) { delete S.imgCache[S.smEdit.photoId]; delete S.sampleQuad[S.smEdit.id]; delete S.hist[S.smEdit.id]; }
     S.admSamples = await run('adminSamples', S.token);
-    metaFrom(S.admSamples);
     // 바코드·제외 구역이 구글 시트에 그대로 저장되었는지 확인
-    var sv = S.admSamples.filter(function (x) { return x.product === d.product && x.type === d.type && (!d.id || x.id === d.id); })[0];
-    if (sv && (smCodes.length || (S.smExcl || []).length) && 'note' in sv && String(sv.note || '').trim() !== d.note) r = r || {}, r.warning = (r.warning ? r.warning + '\n' : '') + '비고 칸이 길어 바코드·제외 구역 일부가 저장되지 않았을 수 있습니다. 비고 내용을 줄여 다시 저장해 주세요.';
+    var svId = (r && r.id) || d.id;
+    var findSv = function () { return S.admSamples.filter(function (x) { return svId ? x.id === svId : (x.product === d.product && x.type === d.type); })[0]; };
+    var sv = findSv();
+    var same = function (a, b) { return a.slice().sort().join(',') === b.slice().sort().join(','); };
+    if (sv && !same(codesOf(sv), smCodes)) {
+      // 시트 「바코드」 칸에 저장되지 않으면 비고 칸에 함께 저장 (사진은 다시 보내지 않음)
+      d.id = sv.id; d.note = buildNote(noteText($('smNote').value), smCodes, S.smExcl || []);
+      await run('saveSample', S.token, d, null);
+      S.admSamples = await run('adminSamples', S.token); sv = findSv();
+    }
+    metaFrom(S.admSamples);
+    if (sv && (smCodes.length || (S.smExcl || []).length) && (!same(codesOf(sv), smCodes) || noteExcl(sv.note).length !== (S.smExcl || []).length)) r = r || {}, r.warning = (r.warning ? r.warning + '\n' : '') + '바코드 또는 제외 구역이 구글 시트에 저장되지 않았습니다. 비고 내용을 줄여 다시 저장해 주세요.';
     await refreshSamples();
     renderTypeGrid();
     renderAdmin();
