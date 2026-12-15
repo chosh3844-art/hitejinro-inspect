@@ -1747,6 +1747,7 @@ async function init() {
     var d = embedded || await run('getInitData');
     S.factory = d.factory || ''; S.samples = d.samples || []; S.appUrl = d.appUrl || '';
     metaFrom(S.samples);
+    if ($('pg-barcode').classList.contains('on')) bcHint();
     inAppCheck();
     $('fac').textContent = S.factory;
     renderTypeGrid();
@@ -1810,7 +1811,7 @@ function renderCmpInfo() {
 
 /* ---------- 앱 안 카메라 (vFlat 방식) ---------- */
 var CAM = { stream: null, track: null, on: false, torch: false, sampleSmall: null, live: null, loopId: 0, idleTimer: null, mode: 'inspect', auto: true, stableN: 0, prevQ: null, shooting: false };
-var APP_VER = '12.15-B2';
+var APP_VER = '12.15-B3';
 var AUTO_N = 5;   // 같은 자리에 몇 번 연속 잡히면 자동 촬영 (약 1초)
 var AUTO_SCAN_N = 3;   // 한도견본 스캔은 더 빨리 (약 0.3~0.5초)
 function retake() { if (S.sel) openCam(S.sel.id); }
@@ -2829,8 +2830,16 @@ function openBarcodePage() {
   S.history = ['pg-home'];
   show('pg-barcode', true);
   renderBcRecent();
-  if (!$('bcResult').innerHTML && !hasCodeData())
-    $('bcResult').innerHTML = '<div class="msg warn">이 휴대폰에는 아직 바코드 목록이 없습니다. 관리자가 [견본 관리]에서 견본마다 <b>제품 바코드</b>를 등록하고, 이 휴대폰에서 [견본 관리]를 한 번 열면 목록을 받아 옵니다.</div>';
+  bcHint();
+}
+/* 안내 문구 : 견본 자료를 받은 뒤, 바코드가 등록된 견본이 하나도 없을 때만 표시 */
+function bcHint() {
+  var el = $('bcResult');
+  if (el.innerHTML && !el.querySelector('.bcNone')) return;
+  var any = S.samples.some(function (s) { return sampleMeta(s).c.length; }) || Object.keys(bcLocal()).length;
+  el.innerHTML = (S.samples.length && !any)
+    ? '<div class="msg warn bcNone">아직 <b>바코드가 등록된 한도견본이 없습니다.</b><br>[견본 관리]에서 견본을 열어 <b>제품 바코드</b> 칸에 스캔해 넣고 저장해 주세요.</div>'
+    : '';
 }
 function bcManual() {
   var v = $('bcInput').value.replace(/\s/g, '');
